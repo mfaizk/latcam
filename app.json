@@ -15,38 +15,52 @@
     },
     "android": {
       "adaptiveIcon": {
-        "backgroundColor": "#0A1128",
-        "foregroundImage": "./assets/android-icon-foreground.png"
+        "foregroundImage": "./assets/android-icon-foreground.png",
+        "backgroundImage": "./assets/android-icon-background.png",
+        "monochromeImage": "./assets/android-icon-monochrome.png",
+        "backgroundColor": "#0A1128"
       },
       "permissions": [
         "android.permission.CAMERA",
         "android.permission.ACCESS_COARSE_LOCATION",
         "android.permission.ACCESS_FINE_LOCATION",
-        "android.permission.READ_MEDIA_IMAGES",
-        "android.permission.READ_EXTERNAL_STORAGE",
         "android.permission.WRITE_EXTERNAL_STORAGE"
       ],
-      "package": "com.developer.latcam"
+      "package": "com.developer.latcam",
+      "blockedPermissions": [
+        "android.permission.READ_EXTERNAL_STORAGE",
+        "android.permission.READ_MEDIA_IMAGES",
+        "android.permission.READ_MEDIA_VIDEO",
+        "android.permission.READ_MEDIA_AUDIO",
+        "android.permission.READ_MEDIA_VISUAL_USER_SELECTED",
+        "android.permission.RECORD_AUDIO"
+      ]
     },
     "plugins": [
       [
         "expo-camera",
         {
           "cameraPermission": "Allow LatCam to access your camera to take photos.",
-          "recordAudioAndroid": false
+          "recordAudioAndroid": false,
+          "microphonePermission": false,
+          "barcodeScannerEnabled": false
         }
       ],
       [
         "expo-location",
         {
-          "locationAlwaysAndWhenInUsePermission": "Allow LatCam to use your location to add GPS data to your photos."
+          "locationWhenInUsePermission": "LatCam uses your location while the app is open to stamp GPS coordinates and the address on your photos.",
+          "locationAlwaysAndWhenInUsePermission": "LatCam uses your location while the app is open to stamp GPS coordinates and the address on your photos.",
+          "locationAlwaysPermission": false,
+          "motionUsagePermission": false
         }
       ],
       [
         "expo-media-library",
         {
-          "photosPermission": "Allow LatCam to save photos to your library.",
-          "savePhotosPermission": "Allow LatCam to save stamped photos to your library."
+          "photosPermission": "Allow LatCam to open photos you choose to add a location stamp.",
+          "savePhotosPermission": "Allow LatCam to save stamped photos to your library.",
+          "granularPermissions": []
         }
       ],
       "expo-asset",
@@ -57,9 +71,9 @@
         "expo-splash-screen",
         {
           "image": "./assets/splash-icon.png",
+          "imageWidth": 180,
           "resizeMode": "contain",
-          "backgroundColor": "#0A1128",
-          "imageWidth": 200
+          "backgroundColor": "#0A1128"
         }
       ],
       [
@@ -73,7 +87,6 @@
         "expo-image-picker",
         {
           "photosPermission": "Allow LatCam to open photos you choose to add a location stamp.",
-          "cameraPermission": false,
           "microphonePermission": false
         }
       ]
