@@ -1,12 +1,13 @@
 import React, { useCallback, useEffect, useRef } from 'react';
-import { View, Image, StyleSheet, useWindowDimensions } from 'react-native';
+import { View, StyleSheet, useWindowDimensions, Platform } from 'react-native';
 import { captureRef } from 'react-native-view-shot';
 import { EvidenceStamp, StampData } from './EvidenceStamp';
 import { useSettings } from '../storage/settings';
 import { saveEvidencePhoto, SaveResult } from '../utils/savePhoto';
+import { compositeStamp, normalizePhoto, readBase64 } from '../utils/composite';
 import type { CaptureSource } from '../storage/evidence';
 
-/** Width (in layout units) of the off-screen canvas the final photo is rendered on. */
+/** Layout width the stamp is rendered at before being scaled onto the photo. */
 const STAGE_WIDTH = 1080;
 /** Gap between the stamp and the photo edge, at on-screen preview size. */
 export const STAMP_MARGIN = 12;
@@ -22,13 +23,17 @@ export interface StampJob {
 export type StampOutcome = { ok: true; result: SaveResult } | { ok: false; error: unknown };
 
 /**
- * Renders photo + stamp off-screen, flattens it into a JPEG and saves it as evidence.
- * The stamp is laid out at screen-preview size and scaled, so the saved photo matches the preview.
+ * Saves a stamped photo:
+ *  1. renders ONLY the stamp off-screen and captures it as a transparent PNG,
+ *  2. draws it onto the photo's original pixels with Skia (the photo itself is never
+ *     screenshotted, so its brightness and colours are untouched),
+ *  3. stores it as evidence.
+ * The stamp is laid out at screen-preview proportions, so the result matches the preview.
  */
 export function StampStage({ job, onFinish }: { job: StampJob | null; onFinish: (o: StampOutcome) => void }) {
   const { settings } = useSettings();
   const { width: screenW } = useWindowDimensions();
-  const stageRef = useRef<React.ComponentRef<typeof View>>(null);
+  const stampRef = useRef<React.ComponentRef<typeof View>>(null);
   const processing = useRef(false);
 
   useEffect(() => {
@@ -36,13 +41,19 @@ export function StampStage({ job, onFinish }: { job: StampJob | null; onFinish: 
   }, [job]);
 
   const process = useCallback(async () => {
-    if (!job || !stageRef.current || processing.current) return;
+    if (!job || !stampRef.current || processing.current) return;
     processing.current = true;
     try {
-      // Wait for the decoded photo and stamp to actually be drawn before capturing
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 250))));
-      const stamped = await captureRef(stageRef, { format: 'jpg', quality: 0.92, result: 'tmpfile' });
-      const result = await saveEvidencePhoto(stamped, job.data, { width: job.width, height: job.height }, settings.saveToGallery, job.source);
+      // Let the stamp finish layout and paint
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => setTimeout(r, 50))));
+      const stampPng = await captureRef(stampRef, { format: 'png', result: 'base64' });
+
+      // Android camera photos are already upright JPEGs; picked photos (and iOS captures)
+      // may rely on an EXIF rotation flag or be HEIC, so bake them into an upright JPEG first
+      const photoUri = job.source === 'manual' || Platform.OS === 'ios' ? await normalizePhoto(job.uri) : job.uri;
+      const out = compositeStamp(await readBase64(photoUri), stampPng);
+
+      const result = await saveEvidencePhoto(out.base64, job.data, { width: out.width, height: out.height }, settings.saveToGallery, job.source);
       onFinish({ ok: true, result });
     } catch (error) {
       console.error('Stamp/save error', error);
@@ -50,10 +61,10 @@ export function StampStage({ job, onFinish }: { job: StampJob | null; onFinish: 
     }
   }, [job, settings.saveToGallery, onFinish]);
 
-  // Fallback in case the image's onLoadEnd never fires
+  // Fallback in case onLayout never fires
   useEffect(() => {
     if (!job) return;
-    const timer = setTimeout(process, 2500);
+    const timer = setTimeout(process, 1500);
     return () => clearTimeout(timer);
   }, [job, process]);
 
@@ -62,13 +73,14 @@ export function StampStage({ job, onFinish }: { job: StampJob | null; onFinish: 
 
   return (
     <View style={styles.offscreen} pointerEvents="none">
-      <View ref={stageRef} collapsable={false} style={{ width: STAGE_WIDTH, height: (job.height / job.width) * STAGE_WIDTH, backgroundColor: '#000' }}>
-        {/* fadeDuration=0: Android fades images in over 300 ms by default; capturing mid-fade
-            blends the photo with the black background and makes the saved photo darker. */}
-        <Image source={{ uri: job.uri }} style={StyleSheet.absoluteFill} fadeDuration={0} onLoadEnd={process} />
-        <View style={{ flex: 1, justifyContent: 'flex-end', padding: STAMP_MARGIN * k }}>
-          <EvidenceStamp data={job.data} fields={settings.stamp} coordFormat={settings.coordFormat} scale={k} />
-        </View>
+      {/* Transparent, full photo-width strip: margins + stamp. Captured as PNG with alpha. */}
+      <View
+        ref={stampRef}
+        collapsable={false}
+        onLayout={process}
+        style={{ width: STAGE_WIDTH, paddingHorizontal: STAMP_MARGIN * k, paddingBottom: STAMP_MARGIN * k, backgroundColor: 'transparent' }}
+      >
+        <EvidenceStamp data={job.data} fields={settings.stamp} coordFormat={settings.coordFormat} scale={k} />
       </View>
     </View>
   );

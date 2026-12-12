@@ -15,17 +15,17 @@ export interface SaveResult {
 }
 
 /**
- * Takes the stamped image rendered by view-shot, embeds EXIF, stores it,
+ * Takes the stamped JPEG (base64), embeds EXIF, stores it,
  * fingerprints it (SHA-256) and appends it to the evidence ledger.
  */
 export async function saveEvidencePhoto(
-  stampedUri: string,
+  stampedJpegBase64: string,
   data: StampData & { evidenceId: string },
   size: { width: number; height: number },
   saveToGallery: boolean,
   source: CaptureSource = 'camera',
 ): Promise<SaveResult> {
-  const raw = await FileSystem.readAsStringAsync(stampedUri, { encoding: 'base64' });
+  const raw = stampedJpegBase64;
 
   const capturedBy = [data.profile.name, data.profile.organization, data.profile.employeeId]
     .filter(Boolean)
@@ -50,7 +50,6 @@ export async function saveEvidencePhoto(
   const fileName = `latcam_${Date.now()}.jpg`;
   const uri = `${FileSystem.documentDirectory}${fileName}`;
   await FileSystem.writeAsStringAsync(uri, final, { encoding: 'base64' });
-  FileSystem.deleteAsync(stampedUri, { idempotent: true }).catch(() => undefined);
 
   const info = await FileSystem.getInfoAsync(uri);
   const record: EvidenceRecord = {
