@@ -39,3 +39,16 @@ Download LatCam today and give your photos the context they deserve!
 1. **Hi-Res Icon (512 x 512 px)**: You can crop the `latcam_app_icon` I generated earlier.
 2. **Feature Graphic (1024 x 500 px)**: You can easily crop the `latcam_feature_graphic` just generated for this slot!
 3. **Screenshots (At least 2 per device size)**: The easiest and best way to get these is to open the amazing looking app on your Android Phone, interact with the camera, open the settings menu, and take screenshots using your device's native screenshot combo (Volume Down + Power). 
+
+---
+
+## App Content & Data Safety Declarations
+
+When publishing to the Google Play Store, you will be asked to justify your app's use of specific permissions. You can copy and paste the following responses:
+
+**Describe your app's use of the READ_MEDIA_IMAGES permission:**
+> "Used strictly to display recent photo thumbnails within the camera UI, letting users view their newly captured photos. We do not scan, upload, or access any other personal images."
+
+**Describe your app's use of the READ_MEDIA_VIDEO permission:**
+> "Our framework (Expo Media Library) bundles this permission with image reading. LatCam is exclusively a photography app; we do not actively query, read, or process any video files."
+

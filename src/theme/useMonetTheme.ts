@@ -46,6 +46,10 @@ export interface MonetTheme {
 
   /** Error / danger color */
   error: string;
+  /** Success / verified color */
+  success: string;
+  /** Warning color */
+  warning: string;
 
   /** Modal backdrop overlay */
   scrim: string;
@@ -80,6 +84,8 @@ const DARK: MonetTheme = {
   outlineVariant:   '#21262D',   // hairlines
 
   error:   '#FF6B6B',
+  success: '#3DDC84',
+  warning: '#FFB020',
   scrim:   'rgba(0,0,0,0.65)',
   statusBar: 'light',
   isDark: true,
@@ -106,6 +112,8 @@ const LIGHT: MonetTheme = {
   outlineVariant:   '#DCE5F0',   // hairlines
 
   error:   '#D32F2F',
+  success: '#1E8E3E',
+  warning: '#B26A00',
   scrim:   'rgba(0,0,0,0.38)',
   statusBar: 'dark',
   isDark: false,

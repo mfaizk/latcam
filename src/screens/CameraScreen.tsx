@@ -1,475 +1,320 @@
-import React, { useState, useEffect, useRef } from 'react';
-import {
-  View,
-  Text,
-  StyleSheet,
-  TouchableOpacity,
-  ImageBackground,
-  Dimensions,
-  ActivityIndicator,
-  Alert,
-  Image,
-} from 'react-native';
-import { Camera, useCameraDevice, useCameraPermission } from 'react-native-vision-camera';
-import * as Location from 'expo-location';
-import * as MediaLibrary from 'expo-media-library';
-import * as FileSystem from 'expo-file-system';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { View, Text, StyleSheet, Pressable, Image, useWindowDimensions, Linking } from 'react-native';
+import { CameraView, useCameraPermissions } from 'expo-camera';
 import { captureRef } from 'react-native-view-shot';
 import { Ionicons } from '@expo/vector-icons';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
-import Animated, { useSharedValue, useAnimatedProps } from 'react-native-reanimated';
-import * as Sharing from 'expo-sharing';
+import { useSafeAreaInsets } from 'react-native-safe-area-context';
+import * as Haptics from 'expo-haptics';
+import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withSequence, withTiming, withSpring } from 'react-native-reanimated';
 
-import { WatermarkOverlay } from '../components/WatermarkOverlay';
-import { CollapsableMenu, CollapsableMenuRef } from '../components/CollapsableMenu';
-import { GalleryGrid } from '../components/GalleryGrid';
-import { addExifMetadata } from '../utils/metadataHelper';
+import { EvidenceStamp, StampData } from '../components/EvidenceStamp';
+import { GpsStatusChip } from '../components/GpsStatusChip';
+import { NoteSheet } from '../components/NoteSheet';
+import { LabeledIconButton, PrimaryButton, useToast } from '../components/ui';
+import { GalleryScreen } from './GalleryScreen';
+import { SettingsScreen } from './SettingsScreen';
+import { useLiveLocation } from '../hooks/useLiveLocation';
+import { useFontScale, useSettings } from '../storage/settings';
+import { newEvidenceId } from '../storage/evidence';
+import { loadPhotos } from '../storage/photos';
+import { saveEvidencePhoto } from '../utils/savePhoto';
 import { useMonetTheme } from '../theme/useMonetTheme';
 
-const AnimatedCameraView = Animated.createAnimatedComponent(Camera);
-const { width } = Dimensions.get('window');
+/** Width (in layout units) of the off-screen canvas the final photo is rendered on. */
+const STAGE_WIDTH = 1080;
+const STAMP_MARGIN = 12;
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Helper: find the most-recent latcam photo on disk (for thumbnail persistence)
-// ─────────────────────────────────────────────────────────────────────────────
-async function findLatestPhoto(): Promise<string | null> {
-  try {
-    if (!FileSystem.documentDirectory) return null;
-    const files = await FileSystem.readDirectoryAsync(FileSystem.documentDirectory);
-    const latcam = files
-      .filter((f) => f.startsWith('latcam_') && f.endsWith('.jpg'))
-      .sort((a, b) => b.localeCompare(a)); // newest first
-    if (latcam.length > 0) {
-      return `${FileSystem.documentDirectory}${latcam[0]}`;
-    }
-  } catch (_) {}
-  return null;
-}
+type Pending = { uri: string; width: number; height: number; data: StampData & { evidenceId: string } };
 
-// ─────────────────────────────────────────────────────────────────────────────
-// Screen
-// ─────────────────────────────────────────────────────────────────────────────
 export default function CameraScreen() {
   const theme = useMonetTheme();
+  const fs = useFontScale();
+  const insets = useSafeAreaInsets();
+  const { width: screenW } = useWindowDimensions();
+  const { settings } = useSettings();
+  const loc = useLiveLocation();
 
-  // ── Camera permission (vision-camera hook) ──────────────────────────────────
-  const { hasPermission: cameraAllowed, requestPermission: requestCameraPermission } = useCameraPermission();
+  const [cameraPermission, requestCameraPermission] = useCameraPermissions();
 
-  // ── Other permission states ───────────────────────────────────────────────
-  const [hasLocationPermission, setHasLocationPermission] = useState(false);
-  const [hasMediaLibraryPermission, setHasMediaLibraryPermission] = useState(false);
-
-  // ── Camera state ──────────────────────────────────────────────────────────
   const [facing, setFacing] = useState<'front' | 'back'>('back');
-  const [flash, setFlash] = useState<'off' | 'on'>('off');
+  const [torch, setTorch] = useState(false);
+  const [zoom, setZoom] = useState(0);
+  const startZoom = useRef(0);
+  const [now, setNow] = useState(new Date());
 
-  // ── Location / watermark state ────────────────────────────────────────────
-  const [latitude, setLatitude] = useState<number | null>(null);
-  const [longitude, setLongitude] = useState<number | null>(null);
-  const [locationText, setLocationText] = useState<string | null>(null);
-  const [currentDate, setCurrentDate] = useState(new Date());
-
-  const [showLat, setShowLat] = useState(true);
-  const [showLng, setShowLng] = useState(true);
-  const [showLoc, setShowLoc] = useState(true);
-  const [showDate, setShowDate] = useState(true);
-  const [showTime, setShowTime] = useState(true);
-
-  // ── Capture / gallery state ───────────────────────────────────────────────
+  const [pending, setPending] = useState<Pending | null>(null);
   const [isCapturing, setIsCapturing] = useState(false);
-  const [captureData, setCaptureData] = useState<{ uri: string; width: number; height: number } | null>(null);
-  const [lastSavedImage, setLastSavedImage] = useState<string | null>(null);
+  const [lastPhoto, setLastPhoto] = useState<string | null>(null);
   const [showGallery, setShowGallery] = useState(false);
+  const [showSettings, setShowSettings] = useState(false);
+  const [showNote, setShowNote] = useState(false);
 
-  const device = useCameraDevice(facing);
-  const cameraRef = useRef<Camera>(null);
-  const menuRef = useRef<CollapsableMenuRef>(null);
-  const captureStageRef = useRef<View>(null);
+  const cameraRef = useRef<CameraView>(null);
+  const stageRef = useRef<React.ComponentRef<typeof View>>(null);
+  const processing = useRef(false);
+  const [toast, showToast] = useToast(insets.top + 64);
 
-  const startZoom = useSharedValue(0);
-  const zoomValue = useSharedValue(0);
+  const flash = useSharedValue(0);
+  const flashStyle = useAnimatedStyle(() => ({ opacity: flash.value }));
+  const thumbScale = useSharedValue(1);
+  const thumbStyle = useAnimatedStyle(() => ({ transform: [{ scale: thumbScale.value }] }));
 
-  // ── Initialization mapping for VisionCamera Zoom ──────────────────────────
   useEffect(() => {
-    if (device) {
-      zoomValue.value = device.neutralZoom ?? device.minZoom ?? 1;
-    }
-  }, [device]);
-
-  const animatedCameraProps = useAnimatedProps(() => ({ zoom: zoomValue.value }));
-
-  // ── Permissions: check first, request only when needed / allowed ──────────
-  useEffect(() => {
-    (async () => {
-      // ── Location ─────────────────────────────────────────────────────────
-      const locCurrent = await Location.getForegroundPermissionsAsync();
-      if (locCurrent.granted) {
-        setHasLocationPermission(true);
-      } else if (locCurrent.canAskAgain) {
-        const { granted } = await Location.requestForegroundPermissionsAsync();
-        setHasLocationPermission(granted);
-      }
-
-      // ── Media Library ─────────────────────────────────────────────────────
-      const mediaCurrent = await MediaLibrary.getPermissionsAsync();
-      if (mediaCurrent.granted) {
-        setHasMediaLibraryPermission(true);
-      } else if (mediaCurrent.canAskAgain) {
-        const { granted } = await MediaLibrary.requestPermissionsAsync();
-        setHasMediaLibraryPermission(granted);
-      }
-    })();
-
-    const timer = setInterval(() => setCurrentDate(new Date()), 1000);
+    const timer = setInterval(() => setNow(new Date()), 1000);
     return () => clearInterval(timer);
   }, []);
 
-  // ── Pre-populate thumbnail from disk on startup ───────────────────────────
   useEffect(() => {
-    findLatestPhoto().then((path) => {
-      if (path) setLastSavedImage(path);
-    });
+    loadPhotos().then((p) => setLastPhoto(p[0]?.uri ?? null));
   }, []);
 
-  // ── Fetch location once permission is granted ─────────────────────────────
-  useEffect(() => {
-    if (hasLocationPermission) {
-      Location.getCurrentPositionAsync({ accuracy: Location.Accuracy.Balanced }).then(async (loc) => {
-        setLatitude(loc.coords.latitude);
-        setLongitude(loc.coords.longitude);
-        const geocode = await Location.reverseGeocodeAsync({
-          latitude: loc.coords.latitude,
-          longitude: loc.coords.longitude,
-        });
-        if (geocode.length > 0) {
-          const g = geocode[0];
-          setLocationText(g.city || g.region || g.country || 'Unknown');
-        }
+  useEffect(() => setZoom(0), [facing]);
+
+  const stampData: StampData = {
+    latitude: loc.latitude,
+    longitude: loc.longitude,
+    accuracy: loc.accuracy,
+    altitude: loc.altitude,
+    heading: loc.heading,
+    address: loc.address,
+    mocked: loc.mocked,
+    date: now,
+    profile: settings.profile,
+    project: settings.project,
+    note: settings.note,
+    evidenceId: null,
+  };
+
+  // ── Capture ───────────────────────────────────────────────────────────────
+  const takePicture = async () => {
+    if (!cameraRef.current || isCapturing) return;
+    setIsCapturing(true);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+    flash.value = withSequence(withTiming(0.85, { duration: 60 }), withTiming(0, { duration: 260 }));
+    // Freeze location/time at the moment the shutter is pressed
+    const snapshot = { ...stampData, date: new Date(), evidenceId: newEvidenceId() };
+    try {
+      const photo = await cameraRef.current.takePictureAsync({ quality: 1, shutterSound: false });
+      if (!photo?.uri) throw new Error('No photo returned');
+      processing.current = false;
+      setPending({ uri: photo.uri, width: photo.width, height: photo.height, data: snapshot });
+    } catch (err) {
+      console.error('Camera capture error:', err);
+      setIsCapturing(false);
+      showToast({ text: 'Could not take photo', sub: 'Please try again.', icon: 'alert-circle', color: theme.error });
+    }
+  };
+
+  /** Runs once the off-screen stage (photo + stamp) has rendered. */
+  const processPending = useCallback(async () => {
+    if (!pending || !stageRef.current || processing.current) return;
+    processing.current = true;
+    try {
+      await new Promise((r) => setTimeout(r, 120)); // let the stamp lay out
+      const stamped = await captureRef(stageRef, { format: 'jpg', quality: 0.92, result: 'tmpfile' });
+      const res = await saveEvidencePhoto(stamped, pending.data, { width: pending.width, height: pending.height }, settings.saveToGallery);
+      setLastPhoto(res.uri);
+      thumbScale.value = withSequence(withSpring(1.25), withSpring(1));
+      Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+      showToast({
+        text: 'Photo saved',
+        sub: `${res.evidenceId}${res.savedToLibrary ? ' · also in phone gallery' : ''}`,
+        icon: 'shield-checkmark',
       });
-      const locSub = Location.watchPositionAsync(
-        { accuracy: Location.Accuracy.Balanced, timeInterval: 5000, distanceInterval: 10 },
-        async (loc) => {
-          setLatitude(loc.coords.latitude);
-          setLongitude(loc.coords.longitude);
-          const geocode = await Location.reverseGeocodeAsync({
-            latitude: loc.coords.latitude,
-            longitude: loc.coords.longitude,
-          });
-          if (geocode.length > 0) {
-            const g = geocode[0];
-            setLocationText(g.city || g.region || g.country || 'Unknown');
-          }
-        }
-      );
-      return () => {
-        locSub.then((sub) => sub.remove());
-      };
+    } catch (e) {
+      console.error('Save error', e);
+      showToast({ text: 'Could not save photo', sub: 'Please try again.', icon: 'alert-circle', color: theme.error });
+    } finally {
+      setPending(null);
+      setIsCapturing(false);
     }
-  }, [hasLocationPermission]);
+  }, [pending, settings.saveToGallery, showToast, theme.error, thumbScale]);
 
-  // ── Process capture using captureRef (off-screen) ─────────────────────────
+  // Fallback in case the image's onLoadEnd never fires
   useEffect(() => {
-    if (captureData && captureStageRef.current) {
-      const processCapture = async () => {
-        try {
-          const stampedUri = await captureRef(captureStageRef, {
-            format: 'jpg',
-            quality: 0.9,
-            result: 'base64',
-          });
+    if (!pending) return;
+    const timer = setTimeout(processPending, 2500);
+    return () => clearTimeout(timer);
+  }, [pending, processPending]);
 
-          const finalBase64 = addExifMetadata(stampedUri, latitude, longitude, currentDate);
+  // ── Pinch to zoom ─────────────────────────────────────────────────────────
+  const pinch = Gesture.Pinch()
+    .runOnJS(true)
+    .onBegin(() => {
+      startZoom.current = zoom;
+    })
+    .onUpdate((e) => {
+      setZoom(Math.max(0, Math.min(startZoom.current + (e.scale - 1) * 0.25, 1)));
+    });
 
-          const fileName = `latcam_${Date.now()}.jpg`;
-          const docPath = `${FileSystem.documentDirectory}${fileName}`;
-          await FileSystem.writeAsStringAsync(docPath, finalBase64, {
-            encoding: FileSystem.EncodingType.Base64,
-          });
+  // ── Permission gate ───────────────────────────────────────────────────────
+  if (!cameraPermission) return <View style={[styles.container, { backgroundColor: theme.background }]} />;
 
-          let savedToLibrary = false;
-          try {
-            if (hasMediaLibraryPermission) {
-              await MediaLibrary.saveToLibraryAsync(docPath);
-              savedToLibrary = true;
-            }
-          } catch (_) {}
-
-          setLastSavedImage(docPath);
-          Alert.alert(
-            '✅ Photo Saved',
-            savedToLibrary
-              ? 'Saved to your device Gallery with GPS & timestamp.'
-              : 'Saved to LatCam gallery. Open in device Gallery requires a production build.',
-          );
-        } catch (e) {
-          console.error('Save error', e);
-          Alert.alert('Error', 'Could not save photo.');
-        } finally {
-          setIsCapturing(false);
-          setCaptureData(null);
-        }
-      };
-
-      setTimeout(processCapture, 500);
-    }
-  }, [captureData]);
-
-  // ── Camera permission gate ────────────────────────────────────────────────
-  if (!device) {
-    return <View style={[styles.container, { backgroundColor: theme.background }]} />;
-  }
-
-  if (!cameraAllowed) {
+  if (!cameraPermission.granted) {
+    const blocked = !cameraPermission.canAskAgain;
     return (
       <View style={[styles.permissionContainer, { backgroundColor: theme.background }]}>
         <View style={[styles.permissionCard, { backgroundColor: theme.surface }]}>
-          <View style={[styles.permissionIconCircle, { backgroundColor: theme.primaryVariant }]}>
-            <Ionicons name="camera" size={32} color={theme.primary} />
+          <View style={[styles.permissionIcon, { backgroundColor: theme.primaryVariant }]}>
+            <Ionicons name="camera" size={40} color={theme.primary} />
           </View>
-          <Text style={[styles.permissionTitle, { color: theme.onSurface }]}>Camera Access Required</Text>
-          <Text style={[styles.permissionSubtitle, { color: theme.onSurfaceVariant }]}>
-            LatCam needs access to your camera to capture photos. Location access is optional but recommended.
+          <Text style={[styles.permissionTitle, { color: theme.onSurface, fontSize: fs(24) }]}>Allow camera</Text>
+          <Text style={[styles.permissionSub, { color: theme.onSurfaceVariant, fontSize: fs(16) }]}>
+            LatCam needs the camera to take geo-tagged evidence photos. Photos stay on your phone.
           </Text>
-          <TouchableOpacity
-            onPress={requestCameraPermission}
-            style={[styles.permissionButton, { backgroundColor: theme.primary }]}
-          >
-            <Text style={[styles.permissionButtonText, { color: theme.onPrimary }]}>
-              Grant Camera Access
-            </Text>
-          </TouchableOpacity>
+          <PrimaryButton
+            label={blocked ? 'Open phone settings' : 'Allow camera'}
+            icon={blocked ? 'settings-outline' : 'camera-outline'}
+            onPress={blocked ? () => Linking.openSettings() : requestCameraPermission}
+          />
         </View>
       </View>
     );
   }
 
-  // ── Controls ──────────────────────────────────────────────────────────────
-  const toggleCameraFacing = () => setFacing((c) => (c === 'back' ? 'front' : 'back'));
-  const toggleFlash       = () => setFlash((c) => (c === 'off' ? 'on' : 'off'));
-
-  const takePicture = async () => {
-    if (cameraRef.current && !isCapturing) {
-      setIsCapturing(true);
-      try {
-        const photo = await cameraRef.current.takePhoto();
-        if (photo && photo.path) {
-          setCaptureData({ uri: `file://${photo.path}`, width: photo.width, height: photo.height });
-        } else {
-          setIsCapturing(false);
-        }
-      } catch (err) {
-        console.error('VisionCamera capture err:', err);
-        setIsCapturing(false);
-      }
-    }
-  };
-
-  const pinch = Gesture.Pinch()
-    .onBegin(() => { startZoom.value = zoomValue.value; })
-    .onUpdate((e) => {
-      let nextZoom = startZoom.value * e.scale;
-      zoomValue.value = Math.max(device.minZoom ?? 1, Math.min(nextZoom, device.maxZoom ?? 40));
-    })
-    .onEnd(() => {
-      zoomValue.value = zoomValue.value;
-    });
-
-  const w = captureData?.width || 1080;
-  const h = captureData?.height || 1440;
-  const targetWidth  = 1080;
-  const targetHeight = (h / w) * targetWidth;
+  // The stamp is laid out at preview size and scaled up so the saved photo matches the preview
+  const stageK = STAGE_WIDTH / screenW;
+  const stagePhotoH = pending ? (pending.height / pending.width) * STAGE_WIDTH : 0;
+  const projectNote = [settings.project, settings.note].filter(Boolean).join(' — ');
 
   return (
     <View style={styles.container}>
-      {/* ── Off-screen capture stage ──────────────────────────────────────── */}
-      {captureData && (
-        <View style={styles.offScreenWrapper}>
-          <View
-            ref={captureStageRef}
-            style={{ width: targetWidth, height: targetHeight, backgroundColor: 'black' }}
-            collapsable={false}
-          >
-            <ImageBackground
-              source={{ uri: captureData.uri }}
-              style={{ width: targetWidth, height: targetHeight, justifyContent: 'flex-end', padding: 40 }}
-            >
-              <WatermarkOverlay
-                latitude={latitude}
-                longitude={longitude}
-                date={currentDate}
-                locationText={locationText}
-                showLat={showLat}
-                showLng={showLng}
-                showLoc={showLoc}
-                showDate={showDate}
-                showTime={showTime}
-                large={true}
-              />
-            </ImageBackground>
+      {/* ── Off-screen render stage: photo + stamp, captured into the final JPEG ── */}
+      {pending && (
+        <View style={styles.offscreen} pointerEvents="none">
+          <View ref={stageRef} collapsable={false} style={{ width: STAGE_WIDTH, height: stagePhotoH, backgroundColor: '#000' }}>
+            <Image source={{ uri: pending.uri }} style={StyleSheet.absoluteFill} onLoadEnd={processPending} />
+            <View style={{ flex: 1, justifyContent: 'flex-end', padding: STAMP_MARGIN * stageK }}>
+              <EvidenceStamp data={pending.data} fields={settings.stamp} coordFormat={settings.coordFormat} scale={stageK} />
+            </View>
           </View>
         </View>
       )}
 
-      {/* ── Camera view ───────────────────────────────────────────────────── */}
+      {/* ── Live camera ── */}
       <GestureDetector gesture={pinch}>
-        <View style={styles.cameraContainer}>
-          <AnimatedCameraView
-            ref={cameraRef}
-            style={styles.camera}
-            device={device}
-            isActive={true}
-            photo={true}
-            torch={flash === 'on' ? 'on' : 'off'}
-            animatedProps={animatedCameraProps}
-          />
-          {/* Live watermark sibling overlay */}
-          <View pointerEvents="none" style={styles.watermarkLiveContainer}>
-            <WatermarkOverlay
-              latitude={latitude}
-              longitude={longitude}
-              date={currentDate}
-              locationText={locationText}
-              showLat={showLat}
-              showLng={showLng}
-              showLoc={showLoc}
-              showDate={showDate}
-              showTime={showTime}
-              large={false}
-            />
-          </View>
+        <View style={styles.camera}>
+          <CameraView ref={cameraRef} style={StyleSheet.absoluteFill} facing={facing} mode="picture" enableTorch={torch} zoom={zoom} />
         </View>
       </GestureDetector>
+      <Animated.View pointerEvents="none" style={[StyleSheet.absoluteFill, styles.flash, flashStyle]} />
 
-      {/* ── Overlay controls ──────────────────────────────────────────────── */}
-      <View style={styles.overlay} pointerEvents="box-none">
-        
-        {/* Gallery Overlay */}
-        <GalleryGrid
-          isVisible={showGallery}
-          onClose={() => setShowGallery(false)}
-          onNewPhoto={(path) => setLastSavedImage(path)}
-        />
-
-        {/* Top Bar */}
-        <View style={styles.topBar}>
-          <View style={styles.topLeft}>
-            <Text style={[styles.logoText, { color: theme.onBackground }]}>LatCam</Text>
-            {isCapturing && (
-              <View style={styles.savingBadge}>
-                <ActivityIndicator size="small" color="#FFF" />
-                <Text style={styles.savingText}>Processing</Text>
-              </View>
-            )}
+      {/* ── Top controls ── */}
+      <View style={[styles.top, { paddingTop: insets.top + 8 }]} pointerEvents="box-none">
+        <View style={styles.topRow} pointerEvents="box-none">
+          <View style={{ flexShrink: 1 }}>
+            <GpsStatusChip loc={loc} onPress={loc.request} />
           </View>
           <View style={styles.topRight}>
-            <TouchableOpacity onPress={toggleFlash} style={[styles.iconButton, { backgroundColor: theme.surface }]}>
-              <Ionicons
-                name={flash === 'on' ? 'flash' : 'flash-off'}
-                size={22}
-                color={flash === 'on' ? '#FFD700' : theme.onSurface}
-              />
-            </TouchableOpacity>
-            <TouchableOpacity
-              onPress={() => menuRef.current?.expand()}
-              style={[styles.iconButton, { backgroundColor: theme.surface }]}
-            >
-              <Ionicons name="settings-outline" size={24} color={theme.onSurface} />
-            </TouchableOpacity>
+            <LabeledIconButton icon={torch ? 'flashlight' : 'flashlight-outline'} label={torch ? 'Light on' : 'Light'} active={torch} onPress={() => setTorch((v) => !v)} size={44} />
+            <LabeledIconButton icon="settings-outline" label="Settings" onPress={() => setShowSettings(true)} size={44} />
           </View>
         </View>
 
-        {/* Bottom Bar Controls */}
-        <View style={styles.bottomBar}>
-          {/* Left: Gallery Link */}
-          <View style={[styles.bottomSide, { alignItems: 'flex-start' }]}>
-            <TouchableOpacity onPress={() => setShowGallery(true)} style={[styles.galleryButton, { borderColor: theme.surfaceVariant }]}>
-              {lastSavedImage ? (
-                <Image source={{ uri: lastSavedImage }} style={styles.thumbnailImg} resizeMode="cover" />
-              ) : (
-                <View style={[styles.thumbnailPlaceholder, { backgroundColor: theme.surfaceVariant }]}>
-                  <Ionicons name="images-outline" size={24} color={theme.onSurfaceVariant} />
-                </View>
-              )}
-            </TouchableOpacity>
-          </View>
+        {loc.mocked && (
+          <Animated.View entering={FadeIn} exiting={FadeOut} style={styles.mockBanner}>
+            <Ionicons name="warning" size={fs(18)} color="#1A1A1A" />
+            <Text style={[styles.mockText, { fontSize: fs(13) }]}>Fake GPS app detected — photos will be flagged</Text>
+          </Animated.View>
+        )}
 
-          {/* Center: Shutter Button */}
-          <View style={styles.bottomCenter}>
-            <TouchableOpacity
-              onPress={takePicture}
-              disabled={isCapturing}
-              style={[
-                styles.captureOuter,
-                { borderColor: theme.onBackground },
-                isCapturing && styles.captureOuterDisabled,
-              ]}
-              activeOpacity={0.7}
-            >
-              <View style={[styles.captureInner, { backgroundColor: isCapturing ? theme.surfaceVariant : theme.onBackground }]} />
-            </TouchableOpacity>
-          </View>
+        <Pressable onPress={() => setShowNote(true)} style={styles.noteChip} accessibilityRole="button" accessibilityLabel="Add project or note">
+          <Ionicons name={projectNote ? 'briefcase' : 'add-circle-outline'} size={fs(17)} color="#FFF" />
+          <Text style={[styles.noteText, { fontSize: fs(14) }]} numberOfLines={1}>
+            {projectNote || 'Add project / note'}
+          </Text>
+          {projectNote ? <Ionicons name="create-outline" size={fs(15)} color="rgba(255,255,255,0.7)" /> : null}
+        </Pressable>
+      </View>
 
-          {/* Right: Flip Camera */}
-          <View style={[styles.bottomSide, { alignItems: 'flex-end' }]}>
-            <TouchableOpacity onPress={toggleCameraFacing} style={[styles.flipButton, { backgroundColor: theme.surfaceVariant }]}>
-              <Ionicons name="camera-reverse" size={24} color={theme.onSurface} />
-            </TouchableOpacity>
-          </View>
+      {/* ── Live stamp preview (what will be printed on the photo) ── */}
+      <View style={[styles.stampPreview, { bottom: insets.bottom + 150, left: STAMP_MARGIN, right: STAMP_MARGIN }]} pointerEvents="none">
+        <EvidenceStamp data={stampData} fields={settings.stamp} coordFormat={settings.coordFormat} />
+      </View>
+
+      {zoom > 0.01 && (
+        <View style={[styles.zoomPill, { top: insets.top + 130 }]} pointerEvents="none">
+          <Text style={styles.zoomText}>Zoom {Math.round(zoom * 100)}%</Text>
+        </View>
+      )}
+
+      {/* ── Bottom controls ── */}
+      <View style={[styles.bottom, { paddingBottom: insets.bottom + 18 }]}>
+        <Pressable onPress={() => setShowGallery(true)} style={styles.side} accessibilityRole="button" accessibilityLabel="Open gallery">
+          <Animated.View style={[styles.thumb, thumbStyle]}>
+            {lastPhoto ? (
+              <Image source={{ uri: lastPhoto }} style={StyleSheet.absoluteFill} />
+            ) : (
+              <Ionicons name="images-outline" size={26} color="#FFF" />
+            )}
+          </Animated.View>
+          <Text style={[styles.sideLabel, { fontSize: fs(12) }]}>Gallery</Text>
+        </Pressable>
+
+        <View style={styles.center}>
+          {!lastPhoto && !isCapturing && (
+            <Animated.Text entering={FadeIn.delay(600)} style={[styles.hint, { fontSize: fs(13) }]}>
+              Tap to take photo
+            </Animated.Text>
+          )}
+          <Pressable
+            onPress={takePicture}
+            disabled={isCapturing}
+            accessibilityRole="button"
+            accessibilityLabel="Take photo"
+            style={({ pressed }) => [styles.shutterOuter, (pressed || isCapturing) && { transform: [{ scale: 0.92 }] }]}
+          >
+            <View style={[styles.shutterInner, isCapturing && { backgroundColor: '#9AA4B2' }]}>
+              {isCapturing && <Ionicons name="hourglass-outline" size={28} color="#1A1A1A" />}
+            </View>
+          </Pressable>
+        </View>
+
+        <View style={styles.side}>
+          <LabeledIconButton icon="camera-reverse-outline" label="Flip" onPress={() => setFacing((f) => (f === 'back' ? 'front' : 'back'))} size={56} />
         </View>
       </View>
 
-      {/* Settings Panel */}
-      <CollapsableMenu 
-        ref={menuRef}
-        showLat={showLat}     setShowLat={setShowLat}
-        showLng={showLng}     setShowLng={setShowLng}
-        showLoc={showLoc}     setShowLoc={setShowLoc}
-        showDate={showDate}   setShowDate={setShowDate}
-        showTime={showTime}   setShowTime={setShowTime}
-      />
+      {toast}
+
+      <GalleryScreen visible={showGallery} onClose={() => setShowGallery(false)} onChanged={setLastPhoto} />
+      <SettingsScreen visible={showSettings} onClose={() => setShowSettings(false)} />
+      <NoteSheet visible={showNote} onClose={() => setShowNote(false)} />
     </View>
   );
 }
 
-const MenuItem = ({ label, value, onToggle, theme }: any) => (
-  <TouchableOpacity onPress={onToggle} style={[styles.menuItem, { borderBottomColor: theme.border }]}>
-    <Text style={[styles.menuLabel, { color: theme.onSurface }]}>{label}</Text>
-    <Ionicons name={value ? 'checkbox' : 'square-outline'} size={24} color={theme.primary} />
-  </TouchableOpacity>
-);
-
 const styles = StyleSheet.create({
   container: { flex: 1, backgroundColor: '#000' },
-  cameraContainer: { flex: 1, borderRadius: 24, overflow: 'hidden', margin: 4 },
   camera: { flex: 1 },
-  watermarkLiveContainer: { position: 'absolute', bottom: 150,left: 16 },
-  overlay: { ...StyleSheet.absoluteFillObject, justifyContent: 'space-between', padding: 20 },
-  topBar: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingHorizontal: 20, paddingTop: 50 },
-  topLeft: { flexDirection: 'row', alignItems: 'center', gap: 12 },
-  logoText: { fontSize: 24, fontWeight: '800', letterSpacing: -0.5 },
-  savingBadge: { flexDirection: 'row', alignItems: 'center', backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 12, paddingVertical: 6, borderRadius: 20, gap: 6 },
-  savingText: { color: '#FFF', fontSize: 13, fontWeight: '600' },
-  topRight: { flexDirection: 'row', gap: 12 },
-  iconButton: { width: 44, height: 44, borderRadius: 22, justifyContent: 'center', alignItems: 'center' },
-  bottomBar: { flexDirection: 'row', paddingHorizontal: 20, paddingBottom: 40, alignItems: 'center', justifyContent: 'space-between' },
-  bottomSide: { flex: 1, alignItems: 'center' },
-  bottomCenter: { flex: 0 },
-  galleryButton: { width: 56, height: 56, borderRadius: 16, borderWidth: 2, overflow: 'hidden' },
-  thumbnailImg: { width: '100%', height: '100%' },
-  thumbnailPlaceholder: { flex: 1, justifyContent: 'center', alignItems: 'center' },
-  captureOuter: { width: 76, height: 76, borderRadius: 38, borderWidth: 4, justifyContent: 'center', alignItems: 'center' },
-  captureOuterDisabled: { opacity: 0.5 },
-  captureInner: { width: 60, height: 60, borderRadius: 30 },
-  flipButton: { width: 52, height: 52, borderRadius: 26, justifyContent: 'center', alignItems: 'center' },
+  flash: { backgroundColor: '#FFF' },
+  offscreen: { position: 'absolute', top: 0, left: 0, opacity: 0.01, zIndex: -1 },
+
+  top: { position: 'absolute', top: 0, left: 0, right: 0, paddingHorizontal: 14, gap: 10 },
+  topRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'flex-start', gap: 8 },
+  topRight: { flexDirection: 'row', gap: 4 },
+  mockBanner: { flexDirection: 'row', alignItems: 'center', gap: 8, backgroundColor: '#FFB020', paddingHorizontal: 12, paddingVertical: 9, borderRadius: 12 },
+  mockText: { color: '#1A1A1A', fontWeight: '700', flex: 1 },
+  noteChip: { flexDirection: 'row', alignItems: 'center', gap: 7, alignSelf: 'flex-start', maxWidth: '100%', backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 12, paddingVertical: 9, borderRadius: 20, borderWidth: 1, borderColor: 'rgba(255,255,255,0.3)', borderStyle: 'dashed' },
+  noteText: { color: '#FFF', fontWeight: '600', flexShrink: 1 },
+
+  stampPreview: { position: 'absolute' },
+  zoomPill: { position: 'absolute', alignSelf: 'center', backgroundColor: 'rgba(0,0,0,0.6)', paddingHorizontal: 12, paddingVertical: 5, borderRadius: 14 },
+  zoomText: { color: '#FFD54F', fontWeight: '800', fontSize: 14 },
+
+  bottom: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', alignItems: 'flex-end', justifyContent: 'space-between', paddingHorizontal: 22, paddingTop: 16, backgroundColor: 'rgba(0,0,0,0.4)' },
+  side: { width: 76, alignItems: 'center', gap: 4 },
+  sideLabel: { color: '#FFF', fontWeight: '600' },
+  thumb: { width: 56, height: 56, borderRadius: 16, borderWidth: 2, borderColor: '#FFF', overflow: 'hidden', alignItems: 'center', justifyContent: 'center', backgroundColor: 'rgba(255,255,255,0.15)' },
+  center: { alignItems: 'center', gap: 8 },
+  hint: { color: '#FFF', fontWeight: '700', backgroundColor: 'rgba(0,0,0,0.55)', paddingHorizontal: 10, paddingVertical: 4, borderRadius: 10, overflow: 'hidden' },
+  shutterOuter: { width: 88, height: 88, borderRadius: 44, borderWidth: 5, borderColor: '#FFF', alignItems: 'center', justifyContent: 'center' },
+  shutterInner: { width: 70, height: 70, borderRadius: 35, backgroundColor: '#FFF', alignItems: 'center', justifyContent: 'center' },
+
   permissionContainer: { flex: 1, alignItems: 'center', justifyContent: 'center', padding: 24 },
-  permissionCard: { width: '100%', padding: 32, borderRadius: 32, alignItems: 'center', elevation: 4, shadowColor: '#000', shadowOffset: { width: 0, height: 8 }, shadowOpacity: 0.1, shadowRadius: 24 },
-  permissionIconCircle: { width: 80, height: 80, borderRadius: 40, justifyContent: 'center', alignItems: 'center', marginBottom: 24 },
-  permissionTitle: { fontSize: 22, fontWeight: '700', marginBottom: 12 },
-  permissionSubtitle: { fontSize: 15, lineHeight: 22, textAlign: 'center', marginBottom: 32 },
-  permissionButton: { paddingHorizontal: 32, paddingVertical: 16, borderRadius: 100, width: '100%', alignItems: 'center' },
-  permissionButtonText: { fontSize: 16, fontWeight: '600' },
-  menuTitle: { fontSize: 18, fontWeight: '700', marginBottom: 16 },
-  menuItem: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', paddingVertical: 14, borderBottomWidth: 1 },
-  menuLabel: { fontSize: 16, fontWeight: '500' },
-  offScreenWrapper: { ...StyleSheet.absoluteFillObject, zIndex: -1 },
+  permissionCard: { width: '100%', maxWidth: 440, padding: 28, borderRadius: 32, alignItems: 'stretch', gap: 14 },
+  permissionIcon: { width: 88, height: 88, borderRadius: 44, alignItems: 'center', justifyContent: 'center', alignSelf: 'center', marginBottom: 6 },
+  permissionTitle: { fontWeight: '800', textAlign: 'center' },
+  permissionSub: { lineHeight: 23, textAlign: 'center', marginBottom: 8 },
 });
