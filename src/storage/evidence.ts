@@ -13,6 +13,9 @@ import * as FileSystem from 'expo-file-system/legacy';
 import { readJson, writeJson } from './jsonFile';
 import type { Profile } from './settings';
 
+/** camera = live GPS + device clock; manual = location/time typed in by the user */
+export type CaptureSource = 'camera' | 'manual';
+
 export interface EvidenceRecord {
   evidenceId: string;
   fileName: string;
@@ -35,6 +38,10 @@ export interface EvidenceRecord {
   width: number;
   height: number;
   sizeBytes: number;
+  /** Missing on records from older versions, which were all camera captures */
+  source?: CaptureSource;
+  /** When the stamp was applied (differs from capturedAt for manual entries) */
+  stampedAt?: string;
 }
 
 type EntryBody =

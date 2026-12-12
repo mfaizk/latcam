@@ -93,6 +93,18 @@ export function EvidenceDetails({ photo, onClose, bottomInset }: { photo: Galler
             </Pressable>
           </View>
 
+          {r?.source === 'manual' && (
+            <View style={[styles.status, { backgroundColor: t.warning + '1F', borderColor: t.warning }]}>
+              <View style={styles.statusRow}>
+                <Ionicons name="create" size={fs(22)} color={t.warning} />
+                <Text style={[styles.statusTitle, { color: t.warning, fontSize: fs(15) }]}>Location and time entered manually</Text>
+              </View>
+              <Text style={[styles.statusBody, { color: t.onSurface, fontSize: fs(13.5), lineHeight: fs(19) }]}>
+                Not captured by the device's GPS or clock. Stamped on {formatDateTime(new Date(r.stampedAt ?? r.capturedAt))}.
+              </Text>
+            </View>
+          )}
+
           {r?.mockLocation && (
             <View style={[styles.status, { backgroundColor: t.warning + '1F', borderColor: t.warning }]}>
               <View style={styles.statusRow}>

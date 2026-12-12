@@ -4,7 +4,7 @@ import Constants from 'expo-constants';
 import { Platform } from 'react-native';
 import { addExifMetadata } from './metadataHelper';
 import { tzOffset } from './format';
-import { EvidenceRecord, recordCapture, sha256OfBase64 } from '../storage/evidence';
+import { CaptureSource, EvidenceRecord, recordCapture, sha256OfBase64 } from '../storage/evidence';
 import type { StampData } from '../components/EvidenceStamp';
 import { addToPhoneGallery, ensureGalleryPermission } from '../storage/photos';
 
@@ -23,13 +23,14 @@ export async function saveEvidencePhoto(
   data: StampData & { evidenceId: string },
   size: { width: number; height: number },
   saveToGallery: boolean,
+  source: CaptureSource = 'camera',
 ): Promise<SaveResult> {
   const raw = await FileSystem.readAsStringAsync(stampedUri, { encoding: 'base64' });
 
   const capturedBy = [data.profile.name, data.profile.organization, data.profile.employeeId]
     .filter(Boolean)
     .join(', ');
-  const description = [`Ref ${data.evidenceId}`, data.project, data.note, data.address]
+  const description = [`Ref ${data.evidenceId}`, source === 'manual' ? 'Location and time entered manually' : null, data.project, data.note, data.address]
     .filter(Boolean)
     .join(' | ');
 
@@ -45,7 +46,8 @@ export async function saveEvidencePhoto(
     description,
   });
 
-  const fileName = `latcam_${data.date.getTime()}.jpg`;
+  // Use the save time, not the stamped time, so manual entries with the same date never overwrite each other
+  const fileName = `latcam_${Date.now()}.jpg`;
   const uri = `${FileSystem.documentDirectory}${fileName}`;
   await FileSystem.writeAsStringAsync(uri, final, { encoding: 'base64' });
   FileSystem.deleteAsync(stampedUri, { idempotent: true }).catch(() => undefined);
@@ -72,6 +74,8 @@ export async function saveEvidencePhoto(
     width: size.width,
     height: size.height,
     sizeBytes: info.exists ? info.size : 0,
+    source,
+    stampedAt: new Date().toISOString(),
   };
   await recordCapture(record);
 

@@ -67,6 +67,15 @@
         {
           "faceIDPermission": "Allow LatCam to use Face ID to lock your evidence photos."
         }
+      ],
+      "@react-native-community/datetimepicker",
+      [
+        "expo-image-picker",
+        {
+          "photosPermission": "Allow LatCam to open photos you choose to add a location stamp.",
+          "cameraPermission": false,
+          "microphonePermission": false
+        }
       ]
     ],
     "web": {

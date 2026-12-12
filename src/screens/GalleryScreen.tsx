@@ -229,7 +229,9 @@ function GalleryContent({ visible, onClose, onChanged }: Props) {
                   <Image source={{ uri: item.uri }} style={{ width: tile, height: tile, borderRadius: isSel ? 12 : 2 }} />
                   <View style={styles.tileFooter}>
                     <Text style={[styles.tileDate, { fontSize: fs(10.5) }]}>{formatDate(item.date)}</Text>
-                    {item.record && <Ionicons name="shield-checkmark" size={12} color="#3DDC84" />}
+                    {item.record && (item.record.source === 'manual'
+                      ? <Ionicons name="create" size={12} color="#FFB020" />
+                      : <Ionicons name="shield-checkmark" size={12} color="#3DDC84" />)}
                   </View>
                   {selecting && (
                     <View style={[styles.check, isSel && { backgroundColor: t.primary, borderColor: t.primary }]}>

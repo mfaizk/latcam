@@ -1,7 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { View, Text, StyleSheet, Pressable, Image, useWindowDimensions, Linking } from 'react-native';
 import { CameraView, useCameraPermissions } from 'expo-camera';
-import { captureRef } from 'react-native-view-shot';
 import { Ionicons } from '@expo/vector-icons';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,23 +8,20 @@ import * as Haptics from 'expo-haptics';
 import Animated, { FadeIn, FadeOut, useAnimatedStyle, useSharedValue, withSequence, withTiming, withSpring } from 'react-native-reanimated';
 
 import { EvidenceStamp, StampData } from '../components/EvidenceStamp';
+import { STAMP_MARGIN, StampJob, StampOutcome, StampStage } from '../components/StampStage';
 import { GpsStatusChip } from '../components/GpsStatusChip';
 import { NoteSheet } from '../components/NoteSheet';
 import { LabeledIconButton, PrimaryButton, useToast } from '../components/ui';
 import { GalleryScreen } from './GalleryScreen';
 import { SettingsScreen } from './SettingsScreen';
+import { ManualStampScreen } from './ManualStampScreen';
+import type { SaveResult } from '../utils/savePhoto';
 import { useLiveLocation } from '../hooks/useLiveLocation';
 import { useFontScale, useSettings } from '../storage/settings';
 import { newEvidenceId } from '../storage/evidence';
 import { loadPhotos } from '../storage/photos';
-import { saveEvidencePhoto } from '../utils/savePhoto';
 import { useMonetTheme } from '../theme/useMonetTheme';
 
-/** Width (in layout units) of the off-screen canvas the final photo is rendered on. */
-const STAGE_WIDTH = 1080;
-const STAMP_MARGIN = 12;
-
-type Pending = { uri: string; width: number; height: number; data: StampData & { evidenceId: string } };
 
 export default function CameraScreen() {
   const theme = useMonetTheme();
@@ -43,16 +39,15 @@ export default function CameraScreen() {
   const startZoom = useRef(0);
   const [now, setNow] = useState(new Date());
 
-  const [pending, setPending] = useState<Pending | null>(null);
+  const [pending, setPending] = useState<StampJob | null>(null);
   const [isCapturing, setIsCapturing] = useState(false);
   const [lastPhoto, setLastPhoto] = useState<string | null>(null);
   const [showGallery, setShowGallery] = useState(false);
   const [showSettings, setShowSettings] = useState(false);
   const [showNote, setShowNote] = useState(false);
+  const [showManual, setShowManual] = useState(false);
 
   const cameraRef = useRef<CameraView>(null);
-  const stageRef = useRef<React.ComponentRef<typeof View>>(null);
-  const processing = useRef(false);
   const [toast, showToast] = useToast(insets.top + 64);
 
   const flash = useSharedValue(0);
@@ -97,8 +92,7 @@ export default function CameraScreen() {
     try {
       const photo = await cameraRef.current.takePictureAsync({ quality: 1, shutterSound: false });
       if (!photo?.uri) throw new Error('No photo returned');
-      processing.current = false;
-      setPending({ uri: photo.uri, width: photo.width, height: photo.height, data: snapshot });
+      setPending({ uri: photo.uri, width: photo.width, height: photo.height, data: snapshot, source: 'camera' });
     } catch (err) {
       console.error('Camera capture error:', err);
       setIsCapturing(false);
@@ -106,37 +100,32 @@ export default function CameraScreen() {
     }
   };
 
-  /** Runs once the off-screen stage (photo + stamp) has rendered. */
-  const processPending = useCallback(async () => {
-    if (!pending || !stageRef.current || processing.current) return;
-    processing.current = true;
-    try {
-      await new Promise((r) => setTimeout(r, 120)); // let the stamp lay out
-      const stamped = await captureRef(stageRef, { format: 'jpg', quality: 0.92, result: 'tmpfile' });
-      const res = await saveEvidencePhoto(stamped, pending.data, { width: pending.width, height: pending.height }, settings.saveToGallery);
-      setLastPhoto(res.uri);
+  const onStamped = useCallback((o: StampOutcome) => {
+    if (o.ok) {
+      setLastPhoto(o.result.uri);
       thumbScale.value = withSequence(withSpring(1.25), withSpring(1));
       Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
       showToast({
         text: 'Photo saved',
-        sub: `${res.evidenceId}${res.savedToLibrary ? ' · also in phone gallery' : ''}`,
+        sub: `Ref ${o.result.evidenceId}${o.result.savedToLibrary ? ' · also in phone gallery' : ''}`,
         icon: 'shield-checkmark',
       });
-    } catch (e) {
-      console.error('Save error', e);
+    } else {
       showToast({ text: 'Could not save photo', sub: 'Please try again.', icon: 'alert-circle', color: theme.error });
-    } finally {
-      setPending(null);
-      setIsCapturing(false);
     }
-  }, [pending, settings.saveToGallery, showToast, theme.error, thumbScale]);
+    setPending(null);
+    setIsCapturing(false);
+  }, [showToast, theme.error, thumbScale]);
 
-  // Fallback in case the image's onLoadEnd never fires
-  useEffect(() => {
-    if (!pending) return;
-    const timer = setTimeout(processPending, 2500);
-    return () => clearTimeout(timer);
-  }, [pending, processPending]);
+  const onManualSaved = useCallback((r: SaveResult) => {
+    setLastPhoto(r.uri);
+    thumbScale.value = withSequence(withSpring(1.25), withSpring(1));
+    showToast({
+      text: 'Stamped photo saved',
+      sub: `Ref ${r.evidenceId}${r.savedToLibrary ? ' · also in phone gallery' : ''}`,
+      icon: 'create',
+    });
+  }, [showToast, thumbScale]);
 
   // ── Pinch to zoom ─────────────────────────────────────────────────────────
   const pinch = Gesture.Pinch()
@@ -173,24 +162,12 @@ export default function CameraScreen() {
     );
   }
 
-  // The stamp is laid out at preview size and scaled up so the saved photo matches the preview
-  const stageK = STAGE_WIDTH / screenW;
-  const stagePhotoH = pending ? (pending.height / pending.width) * STAGE_WIDTH : 0;
   const projectNote = [settings.project, settings.note].filter(Boolean).join(' — ');
 
   return (
     <View style={styles.container}>
-      {/* ── Off-screen render stage: photo + stamp, captured into the final JPEG ── */}
-      {pending && (
-        <View style={styles.offscreen} pointerEvents="none">
-          <View ref={stageRef} collapsable={false} style={{ width: STAGE_WIDTH, height: stagePhotoH, backgroundColor: '#000' }}>
-            <Image source={{ uri: pending.uri }} style={StyleSheet.absoluteFill} onLoadEnd={processPending} />
-            <View style={{ flex: 1, justifyContent: 'flex-end', padding: STAMP_MARGIN * stageK }}>
-              <EvidenceStamp data={pending.data} fields={settings.stamp} coordFormat={settings.coordFormat} scale={stageK} />
-            </View>
-          </View>
-        </View>
-      )}
+      {/* Off-screen render stage: photo + stamp → final JPEG */}
+      <StampStage job={pending} onFinish={onStamped} />
 
       {/* ── Live camera ── */}
       <GestureDetector gesture={pinch}>
@@ -208,6 +185,7 @@ export default function CameraScreen() {
           </View>
           <View style={styles.topRight}>
             <LabeledIconButton icon={torch ? 'flashlight' : 'flashlight-outline'} label={torch ? 'Light on' : 'Light'} active={torch} onPress={() => setTorch((v) => !v)} size={44} />
+            <LabeledIconButton icon="create-outline" label="Manual" onPress={() => setShowManual(true)} size={44} />
             <LabeledIconButton icon="settings-outline" label="Settings" onPress={() => setShowSettings(true)} size={44} />
           </View>
         </View>
@@ -281,6 +259,7 @@ export default function CameraScreen() {
       <GalleryScreen visible={showGallery} onClose={() => setShowGallery(false)} onChanged={setLastPhoto} />
       <SettingsScreen visible={showSettings} onClose={() => setShowSettings(false)} />
       <NoteSheet visible={showNote} onClose={() => setShowNote(false)} />
+      <ManualStampScreen visible={showManual} onClose={() => setShowManual(false)} onSaved={onManualSaved} />
     </View>
   );
 }

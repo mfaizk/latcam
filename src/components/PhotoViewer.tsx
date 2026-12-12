@@ -157,10 +157,16 @@ export function PhotoViewer({ photos, initialIndex, onClose, onShare, onSave, sa
                 {formatTime(current.date)} · {index + 1} of {photos.length}
               </Text>
             </View>
-            <View style={[styles.badge, { backgroundColor: r ? 'rgba(61,220,132,0.18)' : 'rgba(255,176,32,0.18)' }]}>
-              <Ionicons name={r ? 'shield-checkmark' : 'help-circle'} size={14} color={r ? '#3DDC84' : '#FFB020'} />
-              <Text style={[styles.badgeText, { color: r ? '#3DDC84' : '#FFB020', fontSize: fs(11) }]}>{r ? r.evidenceId : 'Legacy'}</Text>
-            </View>
+            {(() => {
+              const manual = r?.source === 'manual';
+              const color = r && !manual ? '#3DDC84' : '#FFB020';
+              return (
+                <View style={[styles.badge, { backgroundColor: r && !manual ? 'rgba(61,220,132,0.18)' : 'rgba(255,176,32,0.18)' }]}>
+                  <Ionicons name={!r ? 'help-circle' : manual ? 'create' : 'shield-checkmark'} size={14} color={color} />
+                  <Text style={[styles.badgeText, { color, fontSize: fs(11) }]}>{!r ? 'Legacy' : manual ? 'Manual' : r.evidenceId}</Text>
+                </View>
+              );
+            })()}
           </Animated.View>
 
           {/* Bottom: summary, thumbnails, actions */}
