@@ -24,12 +24,14 @@ interface Props {
   onSave: (p: GalleryPhoto) => void;
   saving: boolean;
   onDelete: (p: GalleryPhoto) => void;
+  /** Lets the gallery ask the viewer to handle Android Back (closes the details panel first) */
+  backHandler?: React.MutableRefObject<(() => boolean) | null>;
 }
 
 const THUMB = 52;
 const DISMISS_DISTANCE = 140;
 
-export function PhotoViewer({ photos, initialIndex, onClose, onShare, onSave, saving, onDelete }: Props) {
+export function PhotoViewer({ photos, initialIndex, onClose, onShare, onSave, saving, onDelete, backHandler }: Props) {
   const { width: W, height: H } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const fs = useFontScale();
@@ -37,6 +39,15 @@ export function PhotoViewer({ photos, initialIndex, onClose, onShare, onSave, sa
   const [chrome, setChrome] = useState(true);
   const [zoomed, setZoomed] = useState(false);
   const [details, setDetails] = useState(false);
+  if (backHandler) {
+    backHandler.current = () => {
+      if (details) {
+        setDetails(false);
+        return true;
+      }
+      return false;
+    };
+  }
   const listRef = useRef<FlatList<GalleryPhoto>>(null);
   const thumbsRef = useRef<FlatList<GalleryPhoto>>(null);
 

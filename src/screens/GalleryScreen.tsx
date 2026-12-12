@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Modal, View, Text, StyleSheet, Image, Pressable, TextInput, Alert, ActivityIndicator, useWindowDimensions, Platform, Linking } from 'react-native';
 import { GestureHandlerRootView } from 'react-native-gesture-handler';
 import { SafeAreaProvider, useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -24,19 +24,31 @@ const COLUMNS = 3;
 const GAP = 3;
 
 export function GalleryScreen(props: Props) {
+  const backHandler: BackHandlerRef = useRef(null);
   return (
-    <Modal visible={props.visible} animationType="slide" onRequestClose={props.onClose} statusBarTranslucent>
+    <Modal
+      visible={props.visible}
+      animationType="slide"
+      // Android Back: step out one level (details → photo → grid) before leaving the gallery
+      onRequestClose={() => {
+        if (!backHandler.current?.()) props.onClose();
+      }}
+      statusBarTranslucent
+    >
       {/* Modals render outside the app root, so gestures and insets need their own providers */}
       <SafeAreaProvider>
         <GestureHandlerRootView style={{ flex: 1 }}>
-          <GalleryContent {...props} />
+          <GalleryContent {...props} backHandler={backHandler} />
         </GestureHandlerRootView>
       </SafeAreaProvider>
     </Modal>
   );
 }
 
-function GalleryContent({ visible, onClose, onChanged }: Props) {
+/** Returns true when it handled Back itself. */
+export type BackHandlerRef = React.MutableRefObject<(() => boolean) | null>;
+
+function GalleryContent({ visible, onClose, onChanged, backHandler }: Props & { backHandler: BackHandlerRef }) {
   const t = useMonetTheme();
   const fs = useFontScale();
   const insets = useSafeAreaInsets();
@@ -48,6 +60,19 @@ function GalleryContent({ visible, onClose, onChanged }: Props) {
   const [viewerIndex, setViewerIndex] = useState<number | null>(null);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const selecting = selected.size > 0;
+  const viewerBack = useRef<(() => boolean) | null>(null);
+
+  backHandler.current = () => {
+    if (viewerIndex !== null) {
+      if (!viewerBack.current?.()) setViewerIndex(null);
+      return true;
+    }
+    if (selecting) {
+      setSelected(new Set());
+      return true;
+    }
+    return false;
+  };
 
   const tile = (width - GAP * (COLUMNS - 1)) / COLUMNS;
 
@@ -269,6 +294,7 @@ function GalleryContent({ visible, onClose, onChanged }: Props) {
       {/* Full-screen viewer */}
       {viewerIndex !== null && filtered.length > 0 && (
         <PhotoViewer
+          backHandler={viewerBack}
           photos={filtered}
           initialIndex={Math.min(viewerIndex, filtered.length - 1)}
           onClose={() => setViewerIndex(null)}
